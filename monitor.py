@@ -333,6 +333,29 @@ def level_of(info, price, cur=None, margin=HYST):
     return nat
 
 
+def baseline_label(info, t, state):
+    """拿不到历史档位时：用昨日收盘价反推（无滞回），保证判定有方向"""
+    cur = (state.get("level") or {}).get(t["id"])
+    if cur:
+        return cur
+    pc = (state.get("prev_close") or {}).get(t["id"])
+    if pc is None:
+        try:
+            kl = core.fetch_kline(t["quote_secid"], years=1.2)
+            tstr = today().replace("-", "")
+            for d, cc in reversed(kl):
+                if d.replace("-", "") < tstr:
+                    pc = cc
+                    break
+        except Exception:                      # noqa: BLE001
+            pc = None
+        if pc:
+            state.setdefault("prev_close", {})[t["id"]] = pc
+    if pc:
+        return level_of(info, pc)["label"]
+    return None
+
+
 def fmt(x):
     return format(int(round(x)), ",")
 
@@ -437,7 +460,7 @@ def close_report(cfg, levels, q, state, force=False):
         px = qq.get("price")
         if not px or not info:
             continue
-        cur = level_of(info, px, state.get("level", {}).get(t["id"]))
+        cur = level_of(info, px, baseline_label(info, t, state))
         state.setdefault("level", {})[t["id"]] = cur["label"]
         etf_px = qe.get("price") or 0
         hold_sh = float(t.get("shares", 0))
@@ -487,24 +510,7 @@ def check(cfg, levels, state, quiet=False):
                      ("买 " + fmt(diff)) if diff > _th else (("卖 " + fmt(-diff)) if diff < -_th else "对齐")))
 
         # ① 档位变化：同一档位一天只提醒一次（防止在档位线上反复横跳刷屏）
-        last = state.setdefault("level", {}).get(t["id"])
-        if last is None:
-            # 状态里没有昨天的档位（GitHub 上常见）→ 用昨天的收盘价反推，避免静默漏报
-            pc = state.setdefault("prev_close", {}).get(t["id"])
-            if pc is None:
-                try:
-                    kl = core.fetch_kline(t["quote_secid"], years=1.2)
-                    tstr = today().replace("-", "")
-                    for d, cc in reversed(kl):
-                        if d.replace("-", "") < tstr:
-                            pc = cc
-                            break
-                except Exception:              # noqa: BLE001
-                    pc = None
-                if pc:
-                    state.setdefault("prev_close", {})[t["id"]] = pc
-            if pc:
-                last = level_of(info, pc)["label"]
+        last = baseline_label(info, t, state)
         seen = state.setdefault("alerted_levels", {}).setdefault(t["id"], [])
         if last != cur["label"]:
             state["level"][t["id"]] = cur["label"]
