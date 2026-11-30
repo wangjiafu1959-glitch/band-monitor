@@ -164,7 +164,8 @@ def build_levels(cfg, force=False):
 
         if ok:
             out[tid] = {"rows": c["rows"], "ratio": ratio, "comp": c.get("comp"),
-                        "mode": c.get("mode", mode), "built": c["built"], "frozen": True}
+                        "mode": c.get("mode", mode), "built": c["built"],
+                        "frozen": True, "step": t.get("step")}
             continue
 
         if mode == "valuation":
@@ -260,7 +261,7 @@ def build_levels(cfg, force=False):
 
         built = today_d.isoformat()
         out[tid] = {"rows": levels, "ratio": ratio, "comp": comp, "mode": mode,
-                    "built": built, "frozen": False}
+                    "built": built, "frozen": False, "step": t.get("step")}
         cache[tid] = {"rows": levels, "ratio": ratio, "comp": comp, "mode": mode,
                       "built": built,
                       "sig": list(t.get(k) for k in SIG_KEYS)}
@@ -296,12 +297,25 @@ def level_of(info, price, cur=None, margin=HYST):
     idx = next((i for i, r in enumerate(rows) if r["label"] == cur), None)
     if idx is None:
         return nat
+    step = info.get("step")
+    if nearest_mode and step:
+        # 新规则：向上要越过 (下一档 + 1/4 档距) 才进档；向下越过 (下一档 + 1/2 档距)
+        k = idx
+        while k - 1 >= 0 and price >= rows[k - 1]["line"] + step * 0.25:
+            k -= 1
+        if k != idx:
+            return rows[k]
+        k = idx
+        while k + 1 < len(rows) and price <= rows[k + 1]["line"] + step * 0.5:
+            k += 1
+        return rows[k]
+
     nat_idx = rows.index(nat)
     if nat_idx == idx:
         return rows[idx]
 
     def boundary(a, b):
-        """相邻两档的分界线"""
+        """相邻两档的分界线（非等差档才用）"""
         if nearest_mode:
             return (rows[a]["line"] + rows[b]["line"]) / 2.0
         return rows[max(a, b)]["line"]
@@ -474,6 +488,23 @@ def check(cfg, levels, state, quiet=False):
 
         # ① 档位变化：同一档位一天只提醒一次（防止在档位线上反复横跳刷屏）
         last = state.setdefault("level", {}).get(t["id"])
+        if last is None:
+            # 状态里没有昨天的档位（GitHub 上常见）→ 用昨天的收盘价反推，避免静默漏报
+            pc = state.setdefault("prev_close", {}).get(t["id"])
+            if pc is None:
+                try:
+                    kl = core.fetch_kline(t["quote_secid"], years=1.2)
+                    tstr = today().replace("-", "")
+                    for d, cc in reversed(kl):
+                        if d.replace("-", "") < tstr:
+                            pc = cc
+                            break
+                except Exception:              # noqa: BLE001
+                    pc = None
+                if pc:
+                    state.setdefault("prev_close", {})[t["id"]] = pc
+            if pc:
+                last = level_of(info, pc)["label"]
         seen = state.setdefault("alerted_levels", {}).setdefault(t["id"], [])
         if last != cur["label"]:
             state["level"][t["id"]] = cur["label"]
